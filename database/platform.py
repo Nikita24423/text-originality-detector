@@ -33,7 +33,8 @@ def get_document(document_id: int) -> Optional[dict[str, Any]]:
                    analytics_error,
                    originality_percent, plagiarism_percent_ml, ai_percent_ml,
                    copy_percent_ml, deep_borrow_percent_ml, user_id,
-                   word_count, upload_date, file_format
+                   word_count, upload_date, file_format,
+                   document_type_id, category
             FROM documents WHERE id = %s
             """,
             (document_id,),
@@ -66,12 +67,33 @@ def create_document(
     filename: Optional[str] = None,
     file_format: Optional[str] = None,
     user_id: str = "demo",
+    document_type: str = "coursework",
+    category: Optional[str] = None,
 ) -> int:
     content = (content or "").strip()
     if not content:
         raise ValueError("Пустое содержимое документа")
     word_count = len(content.split())
+    doc_type = (document_type or "coursework").strip().lower()
+    if doc_type in ("lab", "laboratory", "лр"):
+        doc_type = "lab"
+        category = category or "lab"
+    elif doc_type in ("coursework", "курсовая", "kp", "кр"):
+        doc_type = "coursework"
+        category = category or "coursework"
+    else:
+        category = category or doc_type
+
     with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO document_types (name, display_name, description)
+            VALUES
+                ('coursework', 'Курсовая работа', 'Курсовая работа студента'),
+                ('lab', 'Лабораторная работа', 'Лабораторная работа / отчёт по ЛР')
+            ON CONFLICT (name) DO NOTHING
+            """
+        )
         row = conn.execute(
             """
             INSERT INTO documents (
@@ -80,9 +102,9 @@ def create_document(
                 status, file_format, category, analytics_status
             ) VALUES (
                 %s, %s, %s, %s, %s,
-                (SELECT id FROM document_types WHERE name = 'coursework' LIMIT 1),
+                (SELECT id FROM document_types WHERE name = %s LIMIT 1),
                 'fac-demo', 'inst-demo',
-                'uploaded', %s, 'lab', 'pending'
+                'uploaded', %s, %s, 'pending'
             )
             RETURNING id
             """,
@@ -92,7 +114,9 @@ def create_document(
                 content,
                 word_count,
                 user_id,
+                doc_type,
                 file_format,
+                category,
             ),
         ).fetchone()
         conn.commit()
@@ -105,18 +129,47 @@ def count_documents() -> int:
         return int(row["c"])
 
 
-def list_corpus_documents(exclude_id: int) -> list[dict[str, Any]]:
-    """Все работы кроме проверяемой — корпус для сравнения."""
+def list_corpus_documents(
+    exclude_id: int,
+    document_type_id: Optional[int] = None,
+    limit: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """
+    Корпус для сравнения: работы того же типа, свежие сверху, с лимитом.
+
+    По умолчанию limit берётся из CORPUS_LIMIT (settings), обычно 50.
+    """
+    from config import get_settings
+
+    lim = limit if limit is not None else get_settings().corpus_limit
+    lim = max(1, int(lim))
+
     with db_connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT id, title, filename, content
-            FROM documents
-            WHERE id != %s AND content IS NOT NULL AND length(trim(content)) > 0
-            ORDER BY upload_date DESC
-            """,
-            (exclude_id,),
-        ).fetchall()
+        if document_type_id is not None:
+            rows = conn.execute(
+                """
+                SELECT id, title, filename, content, document_type_id, category, upload_date
+                FROM documents
+                WHERE id != %s
+                  AND document_type_id = %s
+                  AND content IS NOT NULL AND length(trim(content)) > 0
+                ORDER BY upload_date DESC, id DESC
+                LIMIT %s
+                """,
+                (exclude_id, document_type_id, lim),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, title, filename, content, document_type_id, category, upload_date
+                FROM documents
+                WHERE id != %s
+                  AND content IS NOT NULL AND length(trim(content)) > 0
+                ORDER BY upload_date DESC, id DESC
+                LIMIT %s
+                """,
+                (exclude_id, lim),
+            ).fetchall()
         return [dict(r) for r in rows]
 
 

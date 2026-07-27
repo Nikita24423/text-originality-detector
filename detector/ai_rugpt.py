@@ -1,71 +1,66 @@
-"""Детекция ИИ через sberbank-ai/rugpt3small (perplexity / rank-based)."""
+"""
+Обёртка пайплайна над модулем 3 (детекция ИИ).
+
+Алгоритм живёт в module_3_ai/module3_ai_detector.py.
+Здесь — ThreadPool для воркеров и совместимость с AnalysisPipeline.
+"""
 from __future__ import annotations
 
-import math
-import zlib
-from typing import List, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import List
 
-import numpy as np
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from module_3_ai.module3_ai_detector import (
+    MODEL_NAME,
+    load_model,
+    score_chunk as _score_chunk,
+)
 
 
 class RuGPTAIDetector:
-    def __init__(self, model_name: str, device: str = "cpu"):
+    """Тонкий адаптер: score_chunk → module_3_ai."""
+
+    def __init__(self, model_name: str = MODEL_NAME, device: str = "cpu"):
         self.device = device
-        self._model_name = model_name
-        self._tokenizer: Optional[AutoTokenizer] = None
-        self._model: Optional[AutoModelForCausalLM] = None
+        self._model_name = model_name or MODEL_NAME
 
     def _ensure_loaded(self) -> None:
-        if self._model is not None:
-            return
-        self._tokenizer = AutoTokenizer.from_pretrained(self._model_name)
-        self._model = AutoModelForCausalLM.from_pretrained(self._model_name).to(self.device)
-        self._model.eval()
+        load_model(self.device)
 
     def score_chunk(self, text: str) -> float:
-        text = (text or "").strip()
-        if len(text) < 50:
-            return 0.0
-
-        self._ensure_loaded()
-        assert self._tokenizer is not None and self._model is not None
-
-        token_ids = self._tokenizer.encode(
-            text, return_tensors="pt", max_length=1024, truncation=True
-        ).to(self.device)
-        if token_ids.shape[1] < 2:
-            return 0.0
-
-        with torch.no_grad():
-            logits = self._model(token_ids).logits[0, :-1, :]
-            actual_next = token_ids[0, 1:].unsqueeze(-1)
-            sorted_indices = torch.argsort(logits, dim=-1, descending=True)
-            ranks = (
-                (sorted_indices == actual_next).nonzero(as_tuple=True)[1].cpu().numpy() + 1
-            )
-
-        total_words = len(ranks)
-        if total_words == 0:
-            return 0.0
-
-        p_ratio = np.sum(ranks <= 50) / total_words
-        p_score = 1.0 / (1.0 + math.exp(-20.0 * (p_ratio - 0.85)))
-        m_ratio = np.sum(ranks > 1000) / total_words
-        m_score = 1.0 / (1.0 + math.exp(300.0 * (m_ratio - 0.01)))
-        text_bytes = text.encode("utf-8")
-        if not text_bytes:
-            return 0.0
-        c_ratio = len(zlib.compress(text_bytes)) / len(text_bytes)
-        c_score = (
-            1.0 / (1.0 + math.exp(15.0 * (c_ratio - 0.45))) * min(1.0, len(text_bytes) / 1000.0)
-        )
-        raw = math.sqrt(0.60 * p_score + 0.30 * m_score + 0.10 * c_score * 100) / 100
-        return max(0.0, min(1.0, raw))
+        """Оценка фрагмента [0, 1] — делегирует в module 3."""
+        return _score_chunk(text, device=self.device)
 
     def score_document(self, chunks: List[str]) -> float:
         scores = [self.score_chunk(c) for c in chunks if len(c.strip()) > 100]
         if not scores:
             return 0.0
         return round(sum(scores) / len(scores) * 100, 2)
+
+    def score_chunks_parallel(
+        self,
+        chunks: List[str],
+        max_workers: int = 1,
+    ) -> List[float]:
+        """Параллельный скоринг чанков (ThreadPool; модель на CPU)."""
+        if not chunks:
+            return []
+        workers = max(1, min(max_workers, len(chunks)))
+        if workers == 1:
+            return [
+                self.score_chunk(c) if len(c.strip()) > 100 else 0.0 for c in chunks
+            ]
+
+        self._ensure_loaded()
+        scores = [0.0] * len(chunks)
+
+        def _job(idx: int, text: str) -> tuple[int, float]:
+            if len(text.strip()) <= 100:
+                return idx, 0.0
+            return idx, self.score_chunk(text)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_job, i, c) for i, c in enumerate(chunks)]
+            for fut in as_completed(futures):
+                idx, score = fut.result()
+                scores[idx] = score
+        return scores

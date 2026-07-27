@@ -1,4 +1,8 @@
-"""Семантические эмбеддинги BAAI/bge-m3 и быстрый rubert-tiny2."""
+"""Семантические эмбеддинги BAAI/bge-m3 и быстрый rubert-tiny2.
+
+Глубокое заимствование / перефраз (+ Qdrant в pipeline): модуль 1.
+Эталон: module_1_semantic.
+"""
 from __future__ import annotations
 
 from typing import List, Optional

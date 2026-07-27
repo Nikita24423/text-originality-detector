@@ -86,13 +86,16 @@ def analyze_document(document_id: int, pipeline: AnalysisPipeline | None = None)
         set_analytics_status(document_id, "failed", "Пустое содержимое документа")
         raise ValueError(f"Документ #{document_id}: пустой content")
 
-    corpus = list_corpus_documents(document_id)
+    corpus = list_corpus_documents(
+        document_id,
+        document_type_id=doc.get("document_type_id"),
+    )
     if not corpus:
         save_empty_analytics_result(document_id)
         return {
             "document_id": document_id,
             "analytics_status": "done",
-            "message": "Нет других работ в БД для сравнения",
+            "message": "Нет других работ того же типа в БД для сравнения",
             "originality_percent": 100.0,
             "plagiarism_percent_ml": 0.0,
             "copy_percent_ml": 0.0,
@@ -108,6 +111,7 @@ def analyze_document(document_id: int, pipeline: AnalysisPipeline | None = None)
     texts = [c["content"] for c in corpus]
     labels = [f"doc_{c['id']}" for c in corpus]
     label_to_id = {label: int(c["id"]) for label, c in zip(labels, corpus)}
+    category = doc.get("category")
 
     started = time.perf_counter()
     try:
@@ -116,6 +120,7 @@ def analyze_document(document_id: int, pipeline: AnalysisPipeline | None = None)
             texts,
             labels,
             filename=doc.get("filename") or doc.get("title") or "document",
+            category=category,
         )
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         matches_by_target = _aggregate_matches_by_target(result, label_to_id)

@@ -1,5 +1,5 @@
 """
-Извлечение текста из документов: абзацы, таблицы, OCR с изображений.
+Извлечение текста из документов: абзацы, таблицы, OCR (Tesseract).
 
 Поддерживаемые форматы: .docx, .pdf
 """
@@ -23,6 +23,7 @@ class ExtractionStats:
     images_ocr: int = 0
     pages: int = 0
     ocr_available: bool = False
+    ocr_engine: str = ""
 
     def summary(self) -> str:
         parts: List[str] = []
@@ -34,50 +35,61 @@ class ExtractionStats:
             parts.append(f"{self.tables} табл.")
         if self.images_ocr:
             parts.append(f"{self.images_ocr} OCR")
+        if self.ocr_engine:
+            parts.append(self.ocr_engine)
         return ", ".join(parts) if parts else "текст"
 
 
-_ocr_engine = None
-_ocr_checked = False
+_ocr_ready: Optional[bool] = None
 
 
-def _get_ocr_engine():
-    global _ocr_engine, _ocr_checked
-    if _ocr_checked:
-        return _ocr_engine
-    _ocr_checked = True
+def _configure_tesseract() -> bool:
+    """Настраивает pytesseract; возвращает True, если Tesseract доступен."""
+    global _ocr_ready
+    if _ocr_ready is not None:
+        return _ocr_ready
     try:
-        from rapidocr_onnxruntime import RapidOCR
+        import pytesseract
+        from pytesseract import get_tesseract_version
 
-        _ocr_engine = RapidOCR()
+        cmd = os.environ.get("TESSERACT_CMD", "").strip()
+        if not cmd:
+            # Типичный путь Windows
+            win_default = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+            if os.path.isfile(win_default):
+                cmd = win_default
+        if cmd:
+            pytesseract.pytesseract.tesseract_cmd = cmd
+
+        get_tesseract_version()
+        _ocr_ready = True
     except Exception:
-        _ocr_engine = None
-    return _ocr_engine
+        _ocr_ready = False
+    return _ocr_ready
 
 
 def ocr_available() -> bool:
-    return _get_ocr_engine() is not None
+    return _configure_tesseract()
+
+
+def _ocr_lang() -> str:
+    return (os.environ.get("OCR_LANG", "rus+eng") or "rus+eng").strip()
 
 
 def _ocr_image_bytes(image_data: bytes, min_size: int = 80) -> str:
-    engine = _get_ocr_engine()
-    if engine is None:
+    if not _configure_tesseract():
         return ""
 
     try:
+        import pytesseract
         from PIL import Image
-        import numpy as np
 
         image = Image.open(BytesIO(image_data)).convert("RGB")
         if image.width < min_size or image.height < min_size:
             return ""
 
-        result, _ = engine(np.array(image))
-        if not result:
-            return ""
-
-        lines = [str(item[1]).strip() for item in result if len(item) > 1 and str(item[1]).strip()]
-        return "\n".join(lines)
+        text = pytesseract.image_to_string(image, lang=_ocr_lang())
+        return (text or "").strip()
     except Exception:
         return ""
 
@@ -127,7 +139,11 @@ def _extract_docx_images(content: bytes, stats: ExtractionStats) -> List[str]:
 def extract_docx(content: bytes) -> tuple[str, ExtractionStats]:
     from docx import Document
 
-    stats = ExtractionStats(ocr_available=ocr_available())
+    available = ocr_available()
+    stats = ExtractionStats(
+        ocr_available=available,
+        ocr_engine="tesseract" if available else "",
+    )
     document = Document(BytesIO(content))
     parts: List[str] = []
     table_index = 0
@@ -168,7 +184,11 @@ def _pdf_tables_to_text(tables: list) -> List[str]:
 def extract_pdf(content: bytes) -> tuple[str, ExtractionStats]:
     import pdfplumber
 
-    stats = ExtractionStats(ocr_available=ocr_available())
+    available = ocr_available()
+    stats = ExtractionStats(
+        ocr_available=available,
+        ocr_engine="tesseract" if available else "",
+    )
     parts: List[str] = []
 
     with pdfplumber.open(BytesIO(content)) as pdf:
@@ -187,6 +207,32 @@ def extract_pdf(content: bytes) -> tuple[str, ExtractionStats]:
                 stats.tables += len(table_texts)
                 page_parts.extend(table_texts)
 
+            # Встроенные картинки на странице
+            try:
+                for img in getattr(page, "images", []) or []:
+                    try:
+                        cropped = page.crop(
+                            (
+                                img.get("x0", 0),
+                                img.get("top", 0),
+                                img.get("x1", page.width),
+                                img.get("bottom", page.height),
+                            )
+                        )
+                        page_image = cropped.to_image(resolution=200)
+                        buffer = BytesIO()
+                        page_image.original.save(buffer, format="PNG")
+                        ocr_text = _ocr_image_bytes(buffer.getvalue(), min_size=80)
+                        if ocr_text:
+                            stats.images_ocr += 1
+                            page_parts.append(
+                                f"[Текст с изображения стр. {page_number} (OCR)]\n{ocr_text}"
+                            )
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+
             if not page_parts:
                 try:
                     page_image = page.to_image(resolution=200)
@@ -195,7 +241,9 @@ def extract_pdf(content: bytes) -> tuple[str, ExtractionStats]:
                     ocr_text = _ocr_image_bytes(buffer.getvalue(), min_size=120)
                     if ocr_text:
                         stats.images_ocr += 1
-                        page_parts.append(f"[Текст со страницы {page_number} (OCR)]\n{ocr_text}")
+                        page_parts.append(
+                            f"[Текст со страницы {page_number} (OCR)]\n{ocr_text}"
+                        )
                 except Exception:
                     pass
 

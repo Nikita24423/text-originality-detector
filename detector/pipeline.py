@@ -1,8 +1,9 @@
 """
-Пайплайн анализа (приоритет этапов):
-  1. Глубокое заимствование — BAAI/bge-m3 + BAAI/bge-reranker-v2-m3
-  2. Обычное копирование — TF-IDF + BM25 (scikit-learn, rank-bm25)
-  3. Детекция ИИ — sberbank-ai/rugpt3small
+Пайплайн анализа (см. MODULES.md):
+  preprocessing: front_matter cleanup (титул, содержание, задание, приложения)
+  module 1: bge-m3 + Qdrant (deep/paraphrase)
+  module 2: TF-IDF+BM25 copy
+  module 3: rugpt3 AI
 """
 from __future__ import annotations
 
@@ -20,14 +21,14 @@ from detector.originality_assessment import OriginalityAssessor
 from detector.reranker import SemanticReranker
 from detector.scorer import SegmentMatch, classify_risk, risk_label
 from detector.semantic import SemanticEncoder
-from detector.utils import normalize_score
+from detector.utils import has_shared_word_ngram, normalize_score
 from services.qdrant_store import QdrantStore
 
 
 ProgressFn = Callable[[str], None]
 
 MATCHING_MODE = (
-    "Приоритет: bge-m3+reranker → TF-IDF+BM25 → rugpt3small"
+    "preprocessing(front_matter) → bge-m3+Qdrant → TF-IDF+BM25 → rugpt3"
 )
 
 
@@ -118,6 +119,7 @@ class AnalysisPipeline:
         self,
         corpus_texts: List[str],
         corpus_labels: Optional[List[str]],
+        category: Optional[str] = None,
     ) -> tuple[list[str], list[str]]:
         chunks: list[str] = []
         labels: list[str] = []
@@ -127,7 +129,7 @@ class AnalysisPipeline:
                 if corpus_labels and i < len(corpus_labels)
                 else f"Источник {i + 1}"
             )
-            cleaned = self.borrowing._prepare_text(ref)
+            cleaned = self.borrowing._prepare_text(ref, category=category)
             for piece in split_text(cleaned):
                 chunks.append(piece)
                 labels.append(label)
@@ -181,20 +183,29 @@ class AnalysisPipeline:
         filename: str = "document",
         extraction_meta: Optional[dict[str, Any]] = None,
         on_progress: Optional[ProgressFn] = None,
+        category: Optional[str] = None,
     ) -> dict[str, Any]:
         progress = on_progress or self._noop
         progress("chunking")
 
-        chunks = split_text(text)
+        # Предобработка: убираем титул/задание/приложения (front_matter)
+        query_text = self.borrowing._prepare_text(text, category=category)
+        query_strip_note = (
+            self.borrowing.last_strip_stats.format_note()
+            if self.borrowing.last_strip_stats
+            else ""
+        )
+
+        chunks = split_text(query_text)
         chunks = self._limit_chunks(chunks, self.settings.max_chunks)
         if not chunks:
             return self._empty_result("Текст пуст или слишком короткий.")
 
         corpus_segments, segment_labels = self.borrowing._prepare_corpus(
-            corpus_texts, corpus_labels
+            corpus_texts, corpus_labels, category=category
         )
         semantic_corpus, semantic_labels = self._prepare_semantic_corpus(
-            corpus_texts, corpus_labels
+            corpus_texts, corpus_labels, category=category
         )
         semantic_corpus, semantic_labels = self._limit_chunks_with_labels(
             semantic_corpus, semantic_labels, self.settings.max_chunks
@@ -225,7 +236,6 @@ class AnalysisPipeline:
             )
 
             semantic_score = float(candidates[0]["score"]) if candidates else 0.0
-            # Rerank только при включённом флаге и реальном семантическом кандидате
             if use_reranker and candidates and semantic_score >= 0.55:
                 cand_texts = [c["content"] for c in candidates]
                 rerank_score, best_source, _ = self.reranker.rerank(chunk, cand_texts)
@@ -276,6 +286,7 @@ class AnalysisPipeline:
 
         progress("copy_detection")
         lexical_by_index: dict[int, SegmentMatch] = {}
+        word_n = max(1, self.settings.word_match_n)
         if corpus_segments and chunks:
             tfidf_sim, bm25_sim = self.borrowing._lexical.compute_matrices(
                 chunks, corpus_segments
@@ -284,16 +295,18 @@ class AnalysisPipeline:
             for i, chunk in enumerate(chunks):
                 best_j = int(combined[i].argmax())
                 combined_score = float(combined[i][best_j])
+                source_seg = corpus_segments[best_j]
+                word_ok = has_shared_word_ngram(chunk, source_seg, n=word_n)
                 risk = classify_risk(combined_score)
                 lexical_by_index[i] = SegmentMatch(
                     segment_index=i,
                     segment_text=chunk,
                     source_index=best_j,
-                    source_text=corpus_segments[best_j],
+                    source_text=source_seg,
                     tfidf_score=round(float(tfidf_sim[i][best_j]), 4),
                     bm25_score=round(float(bm25_sim[i][best_j]), 4),
                     combined_score=round(combined_score, 4),
-                    is_borrowing=combined_score >= self.borrowing.threshold,
+                    is_borrowing=combined_score >= self.borrowing.threshold and word_ok,
                     risk_level=risk,
                 )
 
@@ -304,12 +317,17 @@ class AnalysisPipeline:
             cr.copy_score = lex.combined_score
             if cr.is_deep_borrow:
                 continue
-            is_copy = lex.combined_score >= self.COPY_THRESHOLD
+            word_ok = has_shared_word_ngram(cr.text, lex.source_text, n=word_n)
+            is_copy = lex.combined_score >= self.COPY_THRESHOLD and word_ok
             if is_copy:
                 cr.is_copy = True
                 cr.match_type = "copy"
                 cr.source_text = lex.source_text
-                cr.source_label = segment_labels[lex.source_index] if lex.source_index < len(segment_labels) else ""
+                cr.source_label = (
+                    segment_labels[lex.source_index]
+                    if lex.source_index < len(segment_labels)
+                    else ""
+                )
                 cr.risk_level = lex.risk_level
                 cr.risk_label = risk_label(lex.risk_level)
                 cr.deep_score = 0.0
@@ -318,13 +336,16 @@ class AnalysisPipeline:
 
         progress("ai_detection")
         if self.settings.enable_ai:
-            for cr in chunk_results:
-                if len(cr.text.strip()) > 100:
-                    cr.ai_score = self.ai_detector.score_chunk(cr.text)
-                    cr.is_ai = cr.ai_score >= self.AI_THRESHOLD
+            ai_scores = self.ai_detector.score_chunks_parallel(
+                [cr.text for cr in chunk_results],
+                max_workers=max(1, self.settings.analysis_threads),
+            )
+            for cr, score in zip(chunk_results, ai_scores):
+                cr.ai_score = score
+                cr.is_ai = score >= self.AI_THRESHOLD
 
         progress("aggregate")
-        return self._build_corpus_result(
+        result = self._build_corpus_result(
             chunk_results,
             lexical_matches,
             corpus_labels,
@@ -332,6 +353,13 @@ class AnalysisPipeline:
             filename,
             extraction_meta=extraction_meta,
         )
+        if query_strip_note:
+            prev = result.get("front_matter_note") or ""
+            result["front_matter_note"] = (
+                f"проверяемый: {query_strip_note}"
+                + (f"; корпус: {prev}" if prev else "")
+            )
+        return result
 
     def analyze_compare(
         self,
@@ -368,7 +396,7 @@ class AnalysisPipeline:
         compare = self.borrowing.compare_segments(text_a, text_b)
 
         progress("ai_detection")
-        if getattr(self.settings, "enable_ai", True):
+        if self.settings.enable_ai:
             ai_a = self.ai_detector.score_document(split_text(text_a))
             ai_b = self.ai_detector.score_document(split_text(text_b))
         else:
@@ -527,7 +555,16 @@ class AnalysisPipeline:
                 "verdict": self._ai_verdict(ai_pct),
                 "detection_mode": "rugpt3small",
                 "summary": f"Вероятность генерации ИИ: {ai_pct}%.",
-                "segments": [],
+                "segments": [
+                    {
+                        "segment_index": c.chunk_index,
+                        "ai_percent": round(c.ai_score * 100, 1),
+                        "is_ai": c.is_ai,
+                        "preview": (c.text[:160] + "…") if len(c.text) > 160 else c.text,
+                    }
+                    for c in chunks
+                    if c.ai_score > 0 or c.is_ai
+                ],
             },
             "lexical_originality_percent": lexical_result.originality_percent,
         }

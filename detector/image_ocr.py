@@ -34,6 +34,7 @@ def extract_with_image_priority(content: bytes, filename: str) -> tuple[str, dic
                 "images_ocr": stats.images_ocr,
                 "pages": 0,
                 "ocr_available": stats.ocr_available,
+                "ocr_engine": stats.ocr_engine or "",
             }
         )
         return text, meta
@@ -46,6 +47,7 @@ def extract_with_image_priority(content: bytes, filename: str) -> tuple[str, dic
                 "images_ocr": stats.images_ocr,
                 "pages": stats.pages,
                 "ocr_available": stats.ocr_available,
+                "ocr_engine": stats.ocr_engine or "",
             }
         )
         return text, meta
@@ -59,6 +61,7 @@ def extract_with_image_priority(content: bytes, filename: str) -> tuple[str, dic
                 "images_ocr": stats.images_ocr,
                 "pages": stats.pages,
                 "ocr_available": stats.ocr_available,
+                "ocr_engine": getattr(stats, "ocr_engine", "") or "",
             }
         )
     return text, meta
