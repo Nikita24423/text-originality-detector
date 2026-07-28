@@ -69,10 +69,11 @@ UI: http://127.0.0.1:8001/
 | Папка / файл | Алгоритм | Главная функция |
 |--------------|----------|-----------------|
 | `detector/front_matter.py` | эвристики заголовков (не модуль) | `clean_document` |
-| `module_1_semantic/` | bge-m3 + Qdrant | `detect_deep_borrow` |
-| `module_2_lexical/` | TF-IDF + BM25 + N слов | `detect_copy` |
-| `module_3_ai/` | rugpt3 (p/m/c) | `detect_ai` |
+| `module_1_semantic/module1_semantic_detector.py` | bge-m3 + Qdrant | `detect_deep_borrow` |
+| `module_2_lexical/module2_lexical_detector.py` | TF-IDF + BM25 + N слов | `detect_copy` |
+| `module_3_ai/module3_ai_detector.py` | rugpt3 (p/m/c) | `detect_ai` |
 
+В каждом `*_detector.py` у функций/методов — docstring на русском (что делает, зачем, что возвращает).
 В проде пайплайн (`detector/pipeline.py`):
 `front_matter` (prep) → semantic+qdrant (1) → lexical/borrowing (2) → `ai_rugpt` (3).
 Подробности — `MODULES.md`.

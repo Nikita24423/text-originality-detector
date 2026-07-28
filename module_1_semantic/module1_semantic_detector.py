@@ -37,25 +37,26 @@ import numpy as np
 from sentence_transformers import CrossEncoder, SentenceTransformer
 
 # --- модели ---
-EMBED_MODEL = "BAAI/bge-m3"
-RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
-EMBED_DIM = 1024
+EMBED_MODEL = "BAAI/bge-m3"              # модель эмбеддингов смысла
+RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"  # уточнение лучших кандидатов
+EMBED_DIM = 1024                         # размерность вектора bge-m3
 
 # --- разбиение текста ---
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 50
-MIN_CHUNK_CHARS = 40
+CHUNK_SIZE = 1000       # целевой размер фрагмента (символы)
+CHUNK_OVERLAP = 50      # перекрытие при жёсткой нарезке длинного абзаца
+MIN_CHUNK_CHARS = 40    # короче — не сравниваем
 
 # --- пороги ---
-SEMANTIC_TOP_K = 2
-DEEP_SEMANTIC_THRESHOLD = 0.82
-DEEP_RERANK_THRESHOLD = 0.65
+SEMANTIC_TOP_K = 2                 # сколько ближайших кандидатов брать
+DEEP_SEMANTIC_THRESHOLD = 0.82     # порог cosine для deep
+DEEP_RERANK_THRESHOLD = 0.65       # порог rerank (после sigmoid)
 USE_RERANKER = True
 
 # --- Qdrant по умолчанию ---
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 DEFAULT_COLLECTION = "module1_deep_bge"
 
+# кэш моделей в памяти процесса (загружаются один раз)
 _encoder = None
 _reranker = None
 
@@ -68,7 +69,15 @@ def split_into_chunks(
     size: int = CHUNK_SIZE,
     overlap: int = CHUNK_OVERLAP,
 ) -> list[str]:
-    """Делит текст на фрагменты: сначала по абзацам, затем по длине."""
+    """
+    Делит текст на фрагменты для семантического сравнения.
+
+    Сначала склеивает абзацы, пока не превышен size.
+    Если абзац длиннее size — режет по длине с перекрытием overlap.
+    Слишком короткие куски (< MIN_CHUNK_CHARS) отбрасывает.
+
+    Возвращает: список строк-фрагментов.
+    """
     text = (text or "").strip()
     if not text:
         return []
@@ -101,7 +110,12 @@ def split_into_chunks(
 
 
 def load_encoder(device: str = "cpu") -> SentenceTransformer:
-    """Лениво загружает bge-m3."""
+    """
+    Лениво загружает модель эмбеддингов bge-m3.
+
+    При первом вызове скачивает/поднимает модель, дальше отдаёт из кэша _encoder.
+    device: 'cpu' или 'cuda'.
+    """
     global _encoder
     if _encoder is None:
         _encoder = SentenceTransformer(EMBED_MODEL, device=device)
@@ -109,7 +123,11 @@ def load_encoder(device: str = "cpu") -> SentenceTransformer:
 
 
 def load_reranker(device: str = "cpu") -> CrossEncoder:
-    """Лениво загружает bge-reranker."""
+    """
+    Лениво загружает CrossEncoder-reranker.
+
+    Нужен, чтобы уточнить: какой из top-k кандидатов ближе к запросу по смыслу.
+    """
     global _reranker
     if _reranker is None:
         _reranker = CrossEncoder(RERANKER_MODEL, device=device)
@@ -117,7 +135,12 @@ def load_reranker(device: str = "cpu") -> CrossEncoder:
 
 
 def encode_texts(texts: list[str], device: str = "cpu", batch_size: int = 8) -> np.ndarray:
-    """Текст → нормализованные векторы (cosine = скалярное произведение)."""
+    """
+    Превращает список текстов в матрицу нормализованных векторов смысла.
+
+    normalize_embeddings=True → cosine similarity = скалярное произведение.
+    Пустой список → матрица shape (0, 1024).
+    """
     if not texts:
         return np.zeros((0, EMBED_DIM), dtype=np.float32)
     model = load_encoder(device)
@@ -135,7 +158,11 @@ def cosine_top_k(
     corpus_vecs: np.ndarray,
     k: int = SEMANTIC_TOP_K,
 ) -> list[tuple[int, float]]:
-    """k ближайших векторов корпуса к query_vec."""
+    """
+    Находит k ближайших векторов корпуса к query_vec (поиск в памяти).
+
+    Возвращает список пар (индекс_в_корпусе, cosine_score), по убыванию score.
+    """
     if corpus_vecs.size == 0 or query_vec.size == 0:
         return []
     sims = corpus_vecs @ query_vec
@@ -145,12 +172,21 @@ def cosine_top_k(
 
 
 def normalize_rerank(score: float) -> float:
-    """Сырой score CrossEncoder → 0…1 (sigmoid)."""
+    """
+    Переводит сырой score CrossEncoder в диапазон 0…1 через sigmoid.
+
+    Нужно, чтобы сравнивать rerank с порогом DEEP_RERANK_THRESHOLD.
+    """
     return float(1.0 / (1.0 + np.exp(-float(score))))
 
 
 def rerank_best(query: str, candidates: list[str], device: str = "cpu") -> tuple[float, str, int]:
-    """Уточняет кандидатов reranker-ом."""
+    """
+    Среди кандидатов выбирает самый близкий к query по смыслу (reranker).
+
+    Возвращает: (сырой_score, лучший_текст, индекс_в_списке_кандидатов).
+    Если кандидатов нет — (0.0, '', -1).
+    """
     if not candidates or not query.strip():
         return 0.0, "", -1
     model = load_reranker(device)
@@ -161,7 +197,13 @@ def rerank_best(query: str, candidates: list[str], device: str = "cpu") -> tuple
 
 
 def is_deep_match(semantic_score: float, rerank_score: float, use_reranker: bool) -> bool:
-    """Считать ли пару глубоким / смысловым заимствованием."""
+    """
+    Решает, считать ли пару фрагментов глубоким (смысловым) заимствованием.
+
+    С reranker: cosine ≥ 0.82 и norm(rerank) ≥ 0.65,
+    либо очень высокий rerank (≥ 0.75).
+    Без reranker: достаточно cosine ≥ 0.82.
+    """
     if use_reranker:
         norm = normalize_rerank(rerank_score)
         return (
@@ -171,6 +213,11 @@ def is_deep_match(semantic_score: float, rerank_score: float, use_reranker: bool
 
 
 def _host_reachable(url: str, timeout: float = 1.0) -> bool:
+    """
+    Быстрая проверка: открывается ли TCP-порт Qdrant (по URL).
+
+    Если нет — модуль работает без БД, только в памяти.
+    """
     try:
         parsed = urlparse(url)
         host = parsed.hostname or "127.0.0.1"
@@ -182,13 +229,18 @@ def _host_reachable(url: str, timeout: float = 1.0) -> bool:
 
 
 def _point_id(source_id: str, chunk_index: int) -> str:
+    """
+    Строит стабильный UUID точки Qdrant из source_id и номера фрагмента.
+
+    Один и тот же фрагмент всегда получает один и тот же id (удобно для upsert).
+    """
     raw = f"{source_id}::{chunk_index}"
     return str(uuid5(_NS, hashlib.sha1(raw.encode("utf-8")).hexdigest()))
 
 
 class QdrantIndex:
     """
-    Тонкая обёртка над Qdrant для модуля 1.
+    Обёртка над Qdrant для модуля 1: создать коллекцию, upsert, ANN-поиск.
 
     Если сервер недоступен — available=False, вызывающий код уходит в память.
     """
@@ -199,6 +251,11 @@ class QdrantIndex:
         collection: str = DEFAULT_COLLECTION,
         enabled: bool = True,
     ):
+        """
+        Подключается к Qdrant и при необходимости создаёт коллекцию векторов.
+
+        enabled=False или недоступный хост → клиент не создаётся.
+        """
         self.url = url
         self.collection = collection
         self._client = None
@@ -226,6 +283,7 @@ class QdrantIndex:
 
     @property
     def available(self) -> bool:
+        """True, если клиент подключён и коллекция готова к работе."""
         return self._available and self._client is not None
 
     def upsert_chunks(
@@ -235,7 +293,12 @@ class QdrantIndex:
         labels: list[str],
         source_id: str = "corpus",
     ) -> int:
-        """Кладёт фрагменты корпуса в Qdrant. Возвращает число точек."""
+        """
+        Записывает (или обновляет) фрагменты корпуса в коллекцию Qdrant.
+
+        В payload кладёт текст, метку источника и индекс фрагмента.
+        Возвращает число записанных точек (0, если Qdrant недоступен).
+        """
         if not self.available or not texts:
             return 0
         from qdrant_client.models import PointStruct
@@ -263,7 +326,12 @@ class QdrantIndex:
         limit: int = SEMANTIC_TOP_K,
         score_threshold: float = 0.55,
     ) -> list[dict[str, Any]]:
-        """ANN-поиск похожих фрагментов."""
+        """
+        ANN-поиск похожих фрагментов в Qdrant по вектору запроса.
+
+        Возвращает список словарей: content, label, score (cosine).
+        При ошибке или недоступности — пустой список.
+        """
         if not self.available:
             return []
         try:
@@ -291,7 +359,15 @@ def score_chunk_against_hits(
     device: str = "cpu",
     use_reranker: bool = USE_RERANKER,
 ) -> dict:
-    """Оценивает фрагмент по списку кандидатов (из Qdrant или памяти)."""
+    """
+    Оценивает один фрагмент запроса по списку найденных кандидатов.
+
+    Берёт лучший cosine из hits, опционально уточняет reranker-ом,
+    решает is_deep через is_deep_match.
+
+    Возвращает: semantic_score, rerank_score, deep_score, is_deep,
+    source_text, source_label.
+    """
     if not hits:
         return {
             "semantic_score": 0.0,
@@ -337,10 +413,17 @@ def detect_deep_borrow(
     use_qdrant: bool = True,
 ) -> dict:
     """
-    Главная функция модуля 1: глубокое заимствование / семантика / перефраз.
+    Главная функция модуля 1: документ + корпус → % глубокого заимствования.
 
-    Если Qdrant доступен (use_qdrant=True и сервер отвечает) — корпус
-    индексируется и поиск идёт через ANN. Иначе — cosine в памяти.
+    Шаги:
+      1) нарезать query и корпус на чанки;
+      2) посчитать эмбеддинги bge-m3;
+      3) искать похожие (Qdrant или cosine в RAM);
+      4) опционально rerank;
+      5) посчитать deep_borrow_percent и verdict.
+
+    Возвращает словарь с deep_borrow_percent, originality_percent,
+    verdict, backend ('qdrant'|'memory'|'none'), segments.
     """
     query_chunks = split_into_chunks(text)
     if not query_chunks:
@@ -446,11 +529,16 @@ def detect_deep_borrow(
 
 
 def detect_paraphrase(*args, **kwargs) -> dict:
-    """Алиас: то же, что detect_deep_borrow (перефраз / смысл)."""
+    """
+    Алиас главной функции: то же, что detect_deep_borrow.
+
+    Имя удобно, когда говорят «перефраз», а не «глубокое заимствование».
+    """
     return detect_deep_borrow(*args, **kwargs)
 
 
 if __name__ == "__main__":
+    # Демо без Qdrant и без reranker: перефраз vs несвязанный текст
     original = (
         "Методы машинного обучения применяются для автоматической "
         "классификации документов и поиска похожих фрагментов текста."

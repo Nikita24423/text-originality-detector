@@ -33,19 +33,24 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 # --- веса гибрида ---
-TFIDF_WEIGHT = 0.60
-BM25_WEIGHT = 0.40
+TFIDF_WEIGHT = 0.60   # вклад TF-IDF в итоговый score
+BM25_WEIGHT = 0.40    # вклад BM25
 
 # --- пороги ---
-COPY_THRESHOLD = 0.75          # комбинированный score для «копирование»
-WORD_MATCH_N = 3               # общая последовательность из N слов
-MIN_SEGMENT_CHARS = 20
+COPY_THRESHOLD = 0.75   # комбинированный score для «копирование»
+WORD_MATCH_N = 3        # длина общей цепочки слов (3 мягче, 10 строже)
+MIN_SEGMENT_CHARS = 20  # короче — сегмент не сравниваем
 
-_tfidf = None
+_tfidf = None  # зарезервировано (векторизатор создаётся локально в функциях)
 
 
 def tokenize(text: str) -> list[str]:
-    """Разбивает текст на слова (для TF-IDF и BM25)."""
+    """
+    Разбивает текст на слова в нижнем регистре.
+
+    Используется и в TF-IDF (analyzer), и в BM25, и в проверке N-грамм.
+    Учитывает unicode-буквы (в т.ч. кириллицу).
+    """
     return re.findall(r"\b\w+\b", (text or "").lower(), flags=re.UNICODE)
 
 
@@ -53,7 +58,9 @@ def split_into_segments(text: str, min_length: int = MIN_SEGMENT_CHARS) -> list[
     """
     Делит текст на сегменты для лексического сравнения.
 
-    Сначала по абзацам; если абзац один — по предложениям.
+    Если есть несколько абзацев (пустая строка между ними) — берём абзацы.
+    Если абзац один — режем по предложениям (. ! ? …).
+    Сегменты короче min_length отбрасываются.
     """
     text = (text or "").strip()
     if not text:
@@ -70,10 +77,12 @@ def split_into_segments(text: str, min_length: int = MIN_SEGMENT_CHARS) -> list[
 
 def has_shared_word_ngram(text_a: str, text_b: str, n: int = WORD_MATCH_N) -> bool:
     """
-    True, если есть общая последовательность ровно из n слов подряд.
+    Проверяет, есть ли общая последовательность ровно из n слов подряд.
 
-    n=3 — мягче (короткие общие фразы).
-    n=10 — строже (нужен длинный общий кусок).
+    Нужна как фильтр ложных срабатываний: одно только тематическое
+    пересечение терминов без общей фразы не считается копированием.
+
+    n=3 — мягче; n=10 — строже (нужен длинный общий кусок).
     """
     if n < 1:
         return False
@@ -83,6 +92,7 @@ def has_shared_word_ngram(text_a: str, text_b: str, n: int = WORD_MATCH_N) -> bo
         return False
 
     def ngrams(tokens: list[str]) -> set[tuple[str, ...]]:
+        """Строит множество всех подряд идущих n-грамм из списка токенов."""
         return {tuple(tokens[i : i + n]) for i in range(len(tokens) - n + 1)}
 
     return bool(ngrams(tokens_a) & ngrams(tokens_b))
@@ -90,9 +100,10 @@ def has_shared_word_ngram(text_a: str, text_b: str, n: int = WORD_MATCH_N) -> bo
 
 def compute_tfidf_matrix(query_segments: list[str], corpus_segments: list[str]) -> np.ndarray:
     """
-    Матрица cosine TF-IDF: query_segments × corpus_segments.
+    Строит матрицу cosine TF-IDF: строки = query, столбцы = corpus.
 
-    Высокий score = много общих важных слов / терминов.
+    Высокий score → много общих «важных» слов/терминов между сегментами.
+    Пустые входы → нулевая матрица нужного размера.
     """
     if not query_segments or not corpus_segments:
         return np.zeros((len(query_segments), len(corpus_segments)), dtype=np.float64)
@@ -107,13 +118,13 @@ def compute_tfidf_matrix(query_segments: list[str], corpus_segments: list[str]) 
 
 def compute_bm25_matrix(query_segments: list[str], corpus_segments: list[str]) -> np.ndarray:
     """
-    Матрица нормализованного BM25: query_segments × corpus_segments.
+    Строит матрицу нормализованного BM25: query × corpus, значения в 0…1.
 
     BM25 хорошо ловит совпадение ключевых слов запроса с документом.
-    Нормализуем построчно на max, чтобы получить диапазон 0…1.
+    Нормализация: каждая строка делится на свой max.
 
     На крошечном корпусе (1 документ) IDF часто ≤ 0 → сырой BM25 бесполезен;
-    тогда используем долю пересечения уникальных токенов.
+    тогда используем долю пересечения уникальных токенов запроса с корпусом.
     """
     n_q, n_c = len(query_segments), len(corpus_segments)
     if n_q == 0 or n_c == 0:
@@ -129,7 +140,7 @@ def compute_bm25_matrix(query_segments: list[str], corpus_segments: list[str]) -
         if mx > 1e-9:
             out[i] = scores / mx
             continue
-        # fallback: Jaccard-подобная доля общих слов запроса
+        # fallback: доля слов запроса, которые есть в корпусном сегменте
         q_set = set(q_tok)
         if not q_set:
             continue
@@ -142,7 +153,12 @@ def compute_bm25_matrix(query_segments: list[str], corpus_segments: list[str]) -
 
 
 def hybrid_matrix(tfidf_sim: np.ndarray, bm25_sim: np.ndarray) -> np.ndarray:
-    """score = 0.60·TF-IDF + 0.40·BM25, обрезано в [0, 1]."""
+    """
+    Смешивает TF-IDF и BM25: 0.60·TF-IDF + 0.40·BM25, обрезает в [0, 1].
+
+    Если BM25 везде ≈ 0 (вырожденный корпус) — возвращает чистый TF-IDF,
+    иначе гибрид был бы занижен (например 0.6 вместо 1.0).
+    """
     if bm25_sim.size == 0 or float(np.nanmax(bm25_sim)) <= 1e-9:
         return np.clip(tfidf_sim, 0.0, 1.0)
     return np.clip(TFIDF_WEIGHT * tfidf_sim + BM25_WEIGHT * bm25_sim, 0.0, 1.0)
@@ -159,9 +175,12 @@ def score_segment_against_corpus(
     threshold: float = COPY_THRESHOLD,
 ) -> dict:
     """
-    Лучший лексический матч для одного сегмента запроса.
+    Находит лучший лексический матч для одного сегмента запроса.
 
-    Копирование = высокий combined score И общая цепочка из N слов.
+    Берёт argmax по combined_row, проверяет цепочку из N слов с источником.
+    Копирование = combined ≥ threshold И word_match=True.
+
+    Возвращает: tfidf/bm25/combined scores, is_copy, source_*, word_match.
     """
     if combined_row.size == 0:
         return {
@@ -201,10 +220,16 @@ def detect_copy(
     threshold: float = COPY_THRESHOLD,
 ) -> dict:
     """
-    Главная функция модуля 2.
+    Главная функция модуля 2: документ + корпус → % дословного копирования.
 
-    Сравнивает текст с корпусом лексически и возвращает:
-      copy_percent, originality_percent, verdict, segments
+    Шаги:
+      1) нарезать текст и корпус на сегменты;
+      2) посчитать матрицы TF-IDF и BM25;
+      3) смешать в hybrid;
+      4) для каждого сегмента — лучший матч + фильтр N слов;
+      5) copy_percent = доля is_copy × 100.
+
+    Возвращает: copy_percent, originality_percent, verdict, segments.
     """
     query_segments = split_into_segments(text)
     if not query_segments:
@@ -289,6 +314,7 @@ def detect_copy(
 
 
 if __name__ == "__main__":
+    # Демо: почти дословное копирование vs перефраз (лексика слабее)
     source = (
         "Система контроля посещаемости фиксирует вход студентов по карте "
         "и сохраняет данные в базе PostgreSQL для отчётов преподавателя."

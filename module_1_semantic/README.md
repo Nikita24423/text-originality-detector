@@ -33,3 +33,9 @@ out = detect_deep_borrow(
 )
 print(out["deep_borrow_percent"], out["backend"], out["verdict"])
 ```
+
+## Код
+
+Алгоритм и комментарии к каждой функции: `module1_semantic_detector.py`  
+(docstring на русском: что делает, зачем, что возвращает).  
+Принцип работы: `ПРИНЦИП_РАБОТЫ.md`.

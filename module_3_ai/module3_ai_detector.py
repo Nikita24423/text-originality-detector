@@ -28,36 +28,52 @@ import numpy as np
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+# --- модель ---
 MODEL_NAME = "sberbank-ai/rugpt3small_based_on_gpt2"
 
-CHUNK_SIZE = 800
-MIN_CHUNK_CHARS = 50
+# --- разбиение текста ---
+CHUNK_SIZE = 800        # размер фрагмента для оценки
+MIN_CHUNK_CHARS = 50    # короче — score = 0 (не оцениваем)
 
-RANK_EASY = 50
-RANK_SURPRISE = 1000
+# --- пороги рангов токенов ---
+RANK_EASY = 50         # ранг ≤ 50 → токен «легко угадан» моделью
+RANK_SURPRISE = 1000   # ранг > 1000 → токен-«сюрприз»
 
-P_RATIO_CENTER = 0.85
-M_RATIO_CENTER = 0.01
-C_RATIO_CENTER = 0.45
+# --- центры сигмоид (сырая доля → score 0…1) ---
+P_RATIO_CENTER = 0.85  # ≥85% лёгких токенов → высокий p
+M_RATIO_CENTER = 0.01  # ≤1% сюрпризов → высокий m
+C_RATIO_CENTER = 0.45  # отношение сжатый/исходный для zlib
 
+# --- веса итоговой формулы фрагмента ---
 WEIGHT_P = 0.60
 WEIGHT_M = 0.30
 WEIGHT_C = 0.10
 
-MAX_TOKENS = 1024
-AI_THRESHOLD = 0.55
+MAX_TOKENS = 1024      # обрезка входа модели
+AI_THRESHOLD = 0.55    # score фрагмента ≥ 0.55 → «похож на ИИ»
 
+# кэш модели в памяти процесса
 _tokenizer = None
 _model = None
 
 
 def sigmoid(x: float, steepness: float = 1.0) -> float:
-    """Нормализация сырой величины в диапазон 0…1."""
+    """
+    Вспомогательная нормализация: сырое число → плавный score 0…1.
+
+    Нужна в feature_p / feature_m / feature_c, чтобы доли и отношения
+    сжатия превращать в сопоставимые признаки.
+    """
     return 1.0 / (1.0 + math.exp(-steepness * x))
 
 
 def split_into_chunks(text: str, size: int = CHUNK_SIZE) -> list[str]:
-    """Делит документ на фрагменты (сначала по абзацам)."""
+    """
+    Делит документ на фрагменты для анализа ИИ.
+
+    Сначала старается резать по абзацам (естественные куски).
+    Если абзац длиннее size — режет жёстко по длине.
+    """
     text = (text or "").strip()
     if not text:
         return []
@@ -89,7 +105,13 @@ def split_into_chunks(text: str, size: int = CHUNK_SIZE) -> list[str]:
 
 
 def load_model(device: str = "cpu"):
-    """Лениво загружает rugpt3."""
+    """
+    Лениво загружает токенизатор и модель rugpt3.
+
+    Модель тяжёлая: поднимается только при первом обращении,
+    дальше берётся из глобального кэша _tokenizer / _model.
+    Переводит модель в eval() (режим вывода, без обучения).
+    """
     global _tokenizer, _model
     if _model is not None:
         return _tokenizer, _model
@@ -100,7 +122,15 @@ def load_model(device: str = "cpu"):
 
 
 def token_ranks(text: str, device: str = "cpu") -> np.ndarray:
-    """Ранги реальных следующих токенов по предсказаниям rugpt3."""
+    """
+    Считает ранг реального следующего токена на каждой позиции.
+
+    Для каждой позиции модель выдаёт распределение по словарю.
+    Ранг 1 = модель поставила настоящий токен первым,
+    ранг 500 = на 500-м месте, >1000 = почти не ожидала такой токен.
+
+    Возвращает массив рангов (int). Пустой массив — если текст слишком короткий.
+    """
     tokenizer, model = load_model(device)
     ids = tokenizer.encode(
         text, return_tensors="pt", max_length=MAX_TOKENS, truncation=True
@@ -118,7 +148,12 @@ def token_ranks(text: str, device: str = "cpu") -> np.ndarray:
 
 
 def feature_p(ranks: np.ndarray) -> float:
-    """p — доля «лёгких» токенов (ранг ≤ 50)."""
+    """
+    Признак p (вес 60%): доля «лёгких» токенов.
+
+    Лёгкий = ранг ≤ RANK_EASY (50). Чем больше таких токенов,
+    тем текст предсказуемее для rugpt3 → выше балл «похоже на ИИ».
+    """
     if len(ranks) == 0:
         return 0.0
     ratio = float(np.sum(ranks <= RANK_EASY) / len(ranks))
@@ -126,7 +161,12 @@ def feature_p(ranks: np.ndarray) -> float:
 
 
 def feature_m(ranks: np.ndarray) -> float:
-    """m — мало сюрпризов (ранг > 1000)."""
+    """
+    Признак m (вес 30%): насколько мало в тексте «сюрпризов».
+
+    Сюрприз = ранг > RANK_SURPRISE (1000). Логика обратная:
+    мало сюрпризов → высокий m → текст ровнее и больше похож на ИИ.
+    """
     if len(ranks) == 0:
         return 0.0
     ratio = float(np.sum(ranks > RANK_SURPRISE) / len(ranks))
@@ -134,7 +174,12 @@ def feature_m(ranks: np.ndarray) -> float:
 
 
 def feature_c(text: str) -> float:
-    """c — сжимаемость zlib (шаблонный текст сжимается лучше)."""
+    """
+    Признак c (вес 10%): сжимаемость текста zlib.
+
+    Шаблонный / однообразный текст сжимается лучше → выше c.
+    Для очень коротких фрагментов влияние ослабляется length_factor.
+    """
     raw = text.encode("utf-8")
     if not raw:
         return 0.0
@@ -145,7 +190,17 @@ def feature_c(text: str) -> float:
 
 
 def score_chunk(text: str, device: str = "cpu") -> float:
-    """Оценка одного фрагмента: 0.60·p + 0.30·m + 0.10·c."""
+    """
+    Оценивает один фрагмент текста на «похожесть на ИИ».
+
+    Шаги:
+      1) получить ранги токенов через rugpt3;
+      2) посчитать p, m, c;
+      3) смешать: 0.60·p + 0.30·m + 0.10·c.
+
+    Возвращает score в [0, 1]: 0 — скорее человек, 1 — скорее ИИ.
+    Короткие фрагменты (< MIN_CHUNK_CHARS) → 0.0.
+    """
     text = (text or "").strip()
     if len(text) < MIN_CHUNK_CHARS:
         return 0.0
@@ -163,9 +218,13 @@ def score_chunk(text: str, device: str = "cpu") -> float:
 
 def detect_ai(text: str, device: str = "cpu") -> dict:
     """
-    Главная функция модуля 3: документ → AI%.
+    Главная функция модуля 3: документ → итоговая оценка ИИ.
 
-    Возвращает ai_percent, human_percent, verdict, model, segments.
+    Делит текст на фрагменты, считает score каждого, усредняет по документу.
+
+    Возвращает:
+      ai_percent, human_percent, verdict, model, segments
+      (в segments: index, ai_percent, is_ai, preview).
     """
     chunks = split_into_chunks(text)
     scores = [score_chunk(ch, device=device) for ch in chunks]
@@ -205,6 +264,7 @@ def detect_ai(text: str, device: str = "cpu") -> dict:
 
 
 if __name__ == "__main__":
+    # Небольшой демо-запуск без внешних данных / БД
     sample = (
         "Искусственный интеллект применяется в образовании для проверки работ "
         "и персонализации обучения. Языковые модели генерируют связный текст, "

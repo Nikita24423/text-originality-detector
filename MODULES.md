@@ -10,6 +10,18 @@
 | 2 | `module_2_lexical/` | Дословное копирование | `detect_copy` |
 | 3 | `module_3_ai/` | Детекция ИИ-текста (rugpt3) | `detect_ai` |
 
+## Код модулей (с комментариями)
+
+В каждом модуле **один основной Python-файл**: у каждой функции/метода есть docstring на русском — что делает, зачем нужна, что возвращает. Константы (пороги, веса) тоже подписаны.
+
+| Модуль | Файл алгоритма |
+|--------|----------------|
+| 1 | `module_1_semantic/module1_semantic_detector.py` |
+| 2 | `module_2_lexical/module2_lexical_detector.py` |
+| 3 | `module_3_ai/module3_ai_detector.py` |
+
+Дополнительно в каждой папке: `README.md`, `ПРИНЦИП_РАБОТЫ.md`, `requirements.txt`.
+
 ## Связь со схемой
 
 ```
