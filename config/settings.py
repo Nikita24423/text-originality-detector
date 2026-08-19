@@ -30,6 +30,12 @@ def _env_bool(name: str, default: str = "0") -> bool:
     return os.environ.get(name, default).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _default_ml_workers(fast: bool) -> int:
+    """По умолчанию: число ядер CPU − 1 (минимум 1)."""
+    cores = os.cpu_count() or 2
+    return max(1, cores - 1)
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
@@ -58,6 +64,11 @@ class Settings:
     enable_reranker: bool
     max_chunks: int
     encode_batch_size: int
+    corpus_limit: int
+    word_match_n: int
+    tesseract_cmd: str
+    ocr_lang: str
+    analysis_threads: int
 
     @property
     def qdrant_url(self) -> str:
@@ -67,6 +78,8 @@ class Settings:
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     fast = _env_bool("FAST_MODE", "1")
+    cores = os.cpu_count() or 2
+    default_threads = max(1, cores - 1)
     return Settings(
         database_url=os.environ.get(
             "DATABASE_URL",
@@ -79,7 +92,7 @@ def get_settings() -> Settings:
         api_host=os.environ.get("API_HOST", "127.0.0.1"),
         api_port=int(os.environ.get("API_PORT", "8001")),
         api_workers=int(os.environ.get("API_WORKERS", "4")),
-        ml_workers=int(os.environ.get("ML_WORKERS", "1" if fast else "2")),
+        ml_workers=int(os.environ.get("ML_WORKERS", str(_default_ml_workers(fast)))),
         embed_model=os.environ.get("EMBED_MODEL", "BAAI/bge-m3"),
         reranker_model=os.environ.get("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3"),
         ai_model=os.environ.get("AI_MODEL", "sberbank-ai/rugpt3small_based_on_gpt2"),
@@ -97,4 +110,12 @@ def get_settings() -> Settings:
         enable_reranker=_env_bool("ENABLE_RERANKER", "0" if fast else "1"),
         max_chunks=int(os.environ.get("MAX_CHUNKS", "60" if fast else "200")),
         encode_batch_size=int(os.environ.get("ENCODE_BATCH_SIZE", "16" if fast else "8")),
+        corpus_limit=int(os.environ.get("CORPUS_LIMIT", "50")),
+        # Ровно N слов подряд для флага «копирование» (3 — мягче, 10 — строже)
+        word_match_n=int(
+            os.environ.get("WORD_MATCH_N", os.environ.get("MIN_WORD_MATCH", "3"))
+        ),
+        tesseract_cmd=os.environ.get("TESSERACT_CMD", "").strip(),
+        ocr_lang=os.environ.get("OCR_LANG", "rus+eng").strip() or "rus+eng",
+        analysis_threads=int(os.environ.get("ANALYSIS_THREADS", str(default_threads))),
     )

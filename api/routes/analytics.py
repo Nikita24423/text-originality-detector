@@ -47,11 +47,12 @@ async def list_analytics_documents():
 async def upload_analytics_document(
     title: str = Form(""),
     text: str = Form(""),
+    document_type: str = Form("coursework"),
     file: Optional[UploadFile] = File(None),
 ):
     """
     Сохранить работу в documents.
-    Сравнение потом идёт со всеми другими работами в БД — корпус вручную не нужен.
+    Сравнение потом идёт с последними работами того же типа в БД.
     """
     filename = None
     file_format = None
@@ -76,6 +77,7 @@ async def upload_analytics_document(
             content=content,
             filename=filename,
             file_format=file_format,
+            document_type=document_type or "coursework",
         )
         return DocumentCreateResponse(
             document_id=doc_id,

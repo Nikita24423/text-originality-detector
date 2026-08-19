@@ -123,3 +123,7 @@ ON CONFLICT (username) DO NOTHING;
 INSERT INTO document_types (name, display_name, description)
 VALUES ('coursework', 'Курсовая работа', 'Курсовая работа студента')
 ON CONFLICT (name) DO NOTHING;
+
+INSERT INTO document_types (name, display_name, description)
+VALUES ('lab', 'Лабораторная работа', 'Лабораторная работа / отчёт по ЛР')
+ON CONFLICT (name) DO NOTHING;

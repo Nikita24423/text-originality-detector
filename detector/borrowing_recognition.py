@@ -1,7 +1,8 @@
 """
-Модуль копирования (приоритет 2 в пайплайне): TF-IDF + BM25.
+Дословное копирование (модуль 2): TF-IDF + BM25 + N слов подряд.
 
-Выполняется после семантического анализа глубокого заимствования (bge-m3 + reranker).
+Предобработка служебных разделов — через detector/front_matter.
+Эталон алгоритма: module_2_lexical.
 """
 from typing import List, Optional, Tuple
 
@@ -35,11 +36,11 @@ class BorrowingRecognizer:
         self._lexical = LexicalMatcher(tfidf_weight, bm25_weight)
         self.last_strip_stats = None
 
-    def _prepare_text(self, text: str) -> str:
+    def _prepare_text(self, text: str, category: Optional[str] = None) -> str:
         if not self.strip_front_matter:
             self.last_strip_stats = None
             return text
-        cleaned, stats = strip_academic_front_matter(text)
+        cleaned, stats = strip_academic_front_matter(text, doc_kind="auto", category=category)
         self.last_strip_stats = stats
         return cleaned
 
@@ -51,6 +52,7 @@ class BorrowingRecognizer:
         self,
         reference_corpus: List[str],
         reference_labels: Optional[List[str]] = None,
+        category: Optional[str] = None,
     ) -> Tuple[List[str], List[str]]:
         """Разбивает каждый источник корпуса на фрагменты."""
         corpus_segments: List[str] = []
@@ -62,7 +64,7 @@ class BorrowingRecognizer:
                 if reference_labels and i < len(reference_labels)
                 else f"Источник {i + 1}"
             )
-            for segment in split_into_segments(self._prepare_text(ref)):
+            for segment in split_into_segments(self._prepare_text(ref, category=category)):
                 corpus_segments.append(segment)
                 corpus_labels.append(label)
 
@@ -74,6 +76,8 @@ class BorrowingRecognizer:
         bm25_sim: np.ndarray,
     ) -> np.ndarray:
         """Гибридная матрица: tfidf_weight·TF-IDF + bm25_weight·BM25."""
+        if bm25_sim.size == 0 or float(np.nanmax(bm25_sim)) <= 1e-9:
+            return np.clip(tfidf_sim, 0.0, 1.0)
         return np.clip(
             self.tfidf_weight * tfidf_sim + self.bm25_weight * bm25_sim,
             0.0,

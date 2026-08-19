@@ -17,8 +17,13 @@ def _worker_entry(worker_id: int) -> None:
 
 def main() -> None:
     settings = get_settings()
+    cores = __import__("os").cpu_count() or 2
     count = max(1, settings.ml_workers)
-    print(f"Запуск {count} ML worker-процессов...", flush=True)
+    print(
+        f"Запуск {count} ML worker-процессов "
+        f"(CPU={cores}, default workers=CPU-1)...",
+        flush=True,
+    )
 
     ctx = mp.get_context("spawn")
     processes = []
