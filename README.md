@@ -28,3 +28,15 @@ FastAPI-сервис проверки оригинальности студен�
 UI: http://127.0.0.1:8001/
 
 Или `ЗАПУСК_WINDOWS.bat`.
+
+## Демо-стенд OCR
+
+Отдельная проверка модуля распознавания изображений без БД, Qdrant и torch:
+
+```
+python -m pip install -r demo/requirements-demo.txt
+python demo/ocr_demo.py
+```
+
+Стенд: http://127.0.0.1:8010/ (или `demo\ЗАПУСК_ДЕМО.bat`).
+Тестовые файлы — в `demo/samples/`, подробности — в `demo/README.md`.

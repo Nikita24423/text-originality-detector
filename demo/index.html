@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCR-стенд · распознавание изображений</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Ctext y=%2714%27 font-size=%2714%27%3E%F0%9F%94%8D%3C/text%3E%3C/svg%3E">
+<style>
+:root {
+    --bg: #0f1419;
+    --surface: #1a2332;
+    --surface-2: #243044;
+    --border: #2d3f56;
+    --text: #e8edf4;
+    --text-muted: #8fa3bc;
+    --accent: #4f9cf9;
+    --success: #3ecf8e;
+    --warning: #f5a623;
+    --danger: #ef5350;
+    --radius: 12px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.6;
+    padding: 24px 20px 48px;
+}
+.wrap { max-width: 1100px; margin: 0 auto; }
+h1 { font-size: 22px; }
+h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); margin-bottom: 12px; }
+.subtitle { color: var(--text-muted); font-size: 14px; margin-top: 4px; }
+header { margin-bottom: 20px; }
+
+.panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px; margin-bottom: 16px;
+}
+.status { display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: 14px; align-items: center; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }
+.dot.ok { background: var(--success); }
+.dot.off { background: var(--danger); }
+.muted { color: var(--text-muted); }
+
+.drop {
+    border: 2px dashed var(--border); border-radius: var(--radius);
+    padding: 30px 20px; text-align: center; cursor: pointer;
+    transition: border-color .15s, background .15s;
+}
+.drop:hover, .drop.over { border-color: var(--accent); background: var(--surface-2); }
+.drop strong { display: block; margin-bottom: 6px; }
+.btn {
+    background: var(--accent); color: #0b1220; border: 0; border-radius: 8px;
+    padding: 9px 18px; font-size: 14px; font-weight: 600; cursor: pointer; font-family: inherit;
+}
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.card { background: var(--surface-2); border-radius: 10px; padding: 12px 14px; }
+.card .label { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+.card .value { font-size: 22px; font-weight: 600; margin-top: 2px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--text-muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.table-scroll { overflow-x: auto; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.tag.ok { background: rgba(62,207,142,.15); color: var(--success); }
+.tag.warn { background: rgba(245,166,35,.15); color: var(--warning); }
+.tag.bad { background: rgba(239,83,80,.15); color: var(--danger); }
+
+.note { border-left: 3px solid var(--warning); background: rgba(245,166,35,.08); padding: 10px 14px; border-radius: 0 8px 8px 0; font-size: 14px; margin-bottom: 10px; }
+.note.err { border-color: var(--danger); background: rgba(239,83,80,.08); }
+pre {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 14px; overflow: auto; max-height: 420px; white-space: pre-wrap;
+    word-break: break-word; font-size: 13px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+code { font-family: ui-monospace, Consolas, monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.hidden { display: none; }
+.spinner { width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: middle; }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+    <header>
+        <h1>OCR-стенд: распознавание изображений</h1>
+        <p class="subtitle">
+            Запускает production-код <code>detector/image_ocr.py</code> + <code>detector/document_extractor.py</code>
+            без БД, Qdrant и torch. Видно, какие изображения распознаны, а какие модуль пропустил.
+        </p>
+    </header>
+
+    <div class="panel">
+        <div class="status" id="status"><span class="spinner"></span> Проверка OCR-движка…</div>
+    </div>
+
+    <div class="panel">
+        <div class="drop" id="drop">
+            <strong>Перетащите файл сюда или нажмите, чтобы выбрать</strong>
+            <span class="muted">.docx · .pdf · .txt · .md — production-путь &nbsp;|&nbsp; .png · .jpg · .tif — прямой вызов OCR</span>
+            <input type="file" id="file" hidden accept=".docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.webp">
+        </div>
+        <div class="row">
+            <button class="btn" id="run" disabled>Распознать</button>
+            <span class="muted" id="picked">Файл не выбран</span>
+        </div>
+    </div>
+
+    <div id="result" class="hidden"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let picked = null;
+
+fetch('/api/status').then(r => r.json()).then(s => {
+    $('status').innerHTML =
+        `<span><span class="dot ${s.ocr_available ? 'ok' : 'off'}"></span>OCR-движок: <b>${esc(s.engine)}</b></span>` +
+        `<span class="muted">Лимит файла: ${s.max_file_mb} МБ</span>` +
+        `<span class="muted">Принимает модуль: ${s.allowed_extensions.join(', ')}</span>` +
+        (s.hint ? `<span style="color:var(--warning)">${esc(s.hint)}</span>` : '');
+}).catch(() => { $('status').textContent = 'Не удалось получить статус сервера'; });
+
+const drop = $('drop');
+drop.addEventListener('click', () => $('file').click());
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    if (e.dataTransfer.files.length) select(e.dataTransfer.files[0]);
+});
+$('file').addEventListener('change', (e) => { if (e.target.files.length) select(e.target.files[0]); });
+
+function select(f) {
+    picked = f;
+    $('picked').textContent = `${f.name} · ${(f.size / 1024).toFixed(1)} КБ`;
+    $('run').disabled = false;
+}
+
+$('run').addEventListener('click', async () => {
+    if (!picked) return;
+    $('run').disabled = true;
+    $('result').classList.remove('hidden');
+    $('result').innerHTML = '<div class="panel"><span class="spinner"></span> Обработка… первый запуск инициализирует модели OCR</div>';
+
+    const fd = new FormData();
+    fd.append('file', picked);
+    try {
+        const res = await fetch('/api/extract', { method: 'POST', body: fd });
+        render(await res.json());
+    } catch (err) {
+        $('result').innerHTML = `<div class="panel"><div class="note err">Ошибка запроса: ${esc(err)}</div></div>`;
+    }
+    $('run').disabled = false;
+});
+
+function render(d) {
+    if (!d.ok) {
+        $('result').innerHTML = `<div class="panel">
+            <h2>Ошибка извлечения</h2>
+            <div class="note err"><b>${esc(d.error_type || 'Error')}</b><br>${esc(d.error)}</div>
+            ${d.note ? `<p class="muted">${esc(d.note)}</p>` : ''}</div>`;
+        return;
+    }
+
+    const m = d.meta || {};
+    const cards = [
+        ['Формат', d.format || '—'],
+        ['Время', d.elapsed_ms + ' мс'],
+        ['Символов', d.text_length],
+        ['OCR изображений', m.images_ocr ?? 0],
+        ['Абзацев', m.paragraphs ?? 0],
+        ['Таблиц', m.tables ?? 0],
+        ['Страниц', m.pages ?? 0],
+        ['Приоритет задачи', d.priority],
+    ].map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${esc(v)}</div></div>`).join('');
+
+    const warnings = (d.warnings || []).map(w => `<div class="note">${esc(w)}</div>`).join('');
+    const pathNote = d.path === 'production'
+        ? '<span class="tag ok">production-путь: extract_with_image_priority()</span>'
+        : '<span class="tag warn">демо-ветка: прямой вызов _ocr_image_bytes()</span>';
+
+    $('result').innerHTML = `
+        <div class="panel">
+            <h2>Результат — ${esc(d.filename)}</h2>
+            <p style="margin-bottom:12px">${pathNote}</p>
+            <div class="cards">${cards}</div>
+        </div>
+        ${warnings ? `<div class="panel"><h2>Замечания</h2>${warnings}</div>` : ''}
+        ${diagnostics(d.diagnostics)}
+        <div class="panel">
+            <h2>Извлечённый текст</h2>
+            <pre>${d.text ? esc(d.text) : '<пусто>'}</pre>
+        </div>`;
+}
+
+function diagnostics(diag) {
+    if (!diag) return '';
+    if (diag.error) return `<div class="panel"><h2>Диагностика</h2><div class="note err">${esc(diag.error)}</div></div>`;
+
+    if (diag.kind === 'docx') {
+        if (!diag.images_total) return '<div class="panel"><h2>Диагностика · DOCX</h2><p class="muted">В документе нет вложенных изображений (word/media пуст).</p></div>';
+        const rows = diag.images.map(i => {
+            const cls = i.status === 'распознано' ? 'ok' : (i.status === 'пропущено' ? 'bad' : 'warn');
+            const size = i.width ? `${i.width}×${i.height}` : '—';
+            return `<tr><td>${esc(i.name)}</td><td>${esc(i.ext)}</td><td>${size}</td><td>${i.size_kb} КБ</td>
+                    <td><span class="tag ${cls}">${esc(i.status)}</span></td><td class="muted">${esc(i.reason)}</td></tr>`;
+        }).join('');
+        return `<div class="panel"><h2>Диагностика · DOCX</h2>
+            <p class="muted" style="margin-bottom:10px">Изображений в word/media: <b>${diag.images_total}</b>, распознано: <b>${diag.images_recognized}</b></p>
+            <div class="table-scroll"><table>
+            <tr><th>Файл</th><th>Тип</th><th>Размер</th><th>Вес</th><th>Статус</th><th>Причина</th></tr>${rows}</table></div></div>`;
+    }
+
+    if (diag.kind === 'pdf') {
+        const rows = diag.pages.map(p => `<tr>
+            <td>${p.page}</td><td>${p.text_chars}</td><td>${p.tables}</td><td>${p.images}</td>
+            <td><span class="tag ${p.ocr_used ? 'ok' : (p.images ? 'bad' : 'warn')}">${p.ocr_used ? 'да' : 'нет'}</span></td>
+            <td class="muted">${esc(p.note)}</td></tr>`).join('');
+        return `<div class="panel"><h2>Диагностика · PDF</h2>
+            <p class="muted" style="margin-bottom:10px">Страниц: <b>${diag.total_pages}</b>${diag.truncated ? ` (показаны первые ${diag.pages_shown})` : ''} ·
+            изображений на страницах с текстом, которые модуль не распознаёт: <b>${diag.images_skipped_on_text_pages}</b></p>
+            <div class="table-scroll"><table>
+            <tr><th>Стр.</th><th>Символов текста</th><th>Таблиц</th><th>Изобр.</th><th>OCR</th><th>Комментарий</th></tr>${rows}</table></div></div>`;
+    }
+
+    return '';
+}
+</script>
+</body>
+</html>

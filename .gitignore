@@ -20,3 +20,8 @@ services/ОТЧЕТЫ/
 *.docx
 *.pdf
 query
+
+# Демо-стенд OCR
+.venv-demo/
+!demo/samples/*.docx
+!demo/samples/*.pdf
