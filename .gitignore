@@ -25,3 +25,7 @@ query
 .venv-demo/
 !demo/samples/*.docx
 !demo/samples/*.pdf
+
+# Статья и модуль изображений
+!modul-izobrazheniy-statya/**/*.docx
+!modul-izobrazheniy-statya/**/*.pdf

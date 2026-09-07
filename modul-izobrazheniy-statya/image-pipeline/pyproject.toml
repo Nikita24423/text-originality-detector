@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "image-pipeline-bsuir"
+version = "1.1.0"
+description = "Модуль обнаружения заимствований изображений (pHash + OCR + корпус) для Антиплагиат БГУИР"
+readme = "00-ЧИТАЙТЕ-СНАЧАЛА.md"
+requires-python = ">=3.10"
+dependencies = [
+    "Pillow>=10.0.0",
+    "PyMuPDF>=1.23.0",
+    "imagehash>=4.3.1",
+    "pytesseract>=0.3.10",
+]
+
+[project.optional-dependencies]
+web = ["flask>=3.0.0"]
+
+[project.scripts]
+image-pipeline = "image_pipeline.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["image_pipeline*"]
