@@ -1,0 +1,9 @@
+# Ядро модуля
+Pillow>=10.0.0
+PyMuPDF>=1.23.0
+imagehash>=4.3.1
+
+# OCR текста на иллюстрациях — необязательно.
+# Нужен ещё сам Tesseract: https://github.com/UB-Mannheim/tesseract/wiki
+# Без него модуль работает только по pHash.
+pytesseract>=0.3.10
